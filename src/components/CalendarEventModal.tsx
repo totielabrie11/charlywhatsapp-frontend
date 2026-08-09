@@ -315,12 +315,27 @@ export function CalendarEventModal({ open, onClose, prefill, onCreated }: Calend
 
       // 2. Sync to Google Calendar (if connected)
       let calendarSynced = false;
+      let syncErrorMessage: string | null = null;
       if (effectiveCalConnected && task?.id) {
         const syncRes = await fetch(`${API_BASE}/api/calendar/tasks/${task.id}/sync`, {
           method: "POST",
           headers: await authHeaders(),
         });
         calendarSynced = syncRes.ok;
+        if (!syncRes.ok) {
+          // Surface the REAL reason instead of collapsing every failure into
+          // "Calendar no conectado" — the backend already distinguishes
+          // "not_connected" (401) from a genuine sync failure (404/422/502
+          // with the actual error message, e.g. an expired Google token or
+          // an API rejection), and swallowing that here was exactly what
+          // made a real, connected-but-failed sync look identical to
+          // "Calendar was never connected" in the UI.
+          const errBody = await syncRes.json().catch(() => ({}) as { error?: string });
+          syncErrorMessage =
+            errBody.error === "not_connected"
+              ? null // genuinely not connected — falls through to the "no conectado" case below
+              : (errBody.error ?? `Error ${syncRes.status}`);
+        }
       }
 
       const localLabel = new Date(dueAt).toLocaleDateString("es-AR", {
@@ -328,16 +343,33 @@ export function CalendarEventModal({ open, onClose, prefill, onCreated }: Calend
         weekday: "short", day: "numeric", month: "short",
         hour: "2-digit", minute: "2-digit",
       });
+
+      // CASO 1: tarea creada + Calendar sincronizado → éxito completo.
+      // CASO 2: tarea creada + Calendar realmente desconectado.
+      // CASO 3: tarea creada + Calendar conectado pero la sincronización
+      //         falló → mostrar el error real, nunca "no conectado".
+      const toastConfig = calendarSynced
+        ? {
+            title: "📅 Evento agendado",
+            description: wasShifted
+              ? `Horario movido a las ${effectiveStart} por agenda ocupada — sincronizado con Google Calendar`
+              : `Sincronizado con Google Calendar — ${localLabel}`,
+          }
+        : syncErrorMessage
+          ? {
+              title: "⚠️ Tarea creada — Google Calendar no pudo sincronizarse",
+              description: `${localLabel}. Motivo: ${syncErrorMessage}`,
+            }
+          : {
+              title: "✅ Tarea creada",
+              description: wasShifted
+                ? `Horario movido a las ${effectiveStart} por agenda ocupada — guardado en tareas (Calendar no conectado)`
+                : "Evento guardado en tareas (Calendar no conectado)",
+            };
+
       toast({
-        title: calendarSynced ? "📅 Evento agendado" : "✅ Tarea creada",
-        description: calendarSynced
-          ? wasShifted
-            ? `Horario movido a las ${effectiveStart} por agenda ocupada — sincronizado con Google Calendar`
-            : `Sincronizado con Google Calendar — ${localLabel}`
-          : wasShifted
-            ? `Horario movido a las ${effectiveStart} por agenda ocupada — guardado en tareas`
-            : "Evento guardado en tareas (Calendar no conectado)",
-        duration: 5000,
+        ...toastConfig,
+        duration: 6000,
       });
 
       onCreated?.({ taskId: task.id, calendarSynced });
