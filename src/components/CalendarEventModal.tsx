@@ -225,6 +225,26 @@ export function CalendarEventModal({ open, onClose, prefill, onCreated }: Calend
     try {
       const taskType = EVENT_TYPES.find(t => t.value === eventType)?.taskType ?? "follow_up";
 
+      // ── Resolve the REAL calendar-connected state before deciding whether
+      // to sync — `calConnected` can still be `null` here (not yet known)
+      // if the modal was just mounted fresh (this is always the case for
+      // the AI "commitment detected" flow, which renders a brand-new
+      // CalendarEventModal instance per detected commitment). Treating
+      // "not yet known" the same as "not connected" was exactly what let
+      // the task save locally while silently skipping the real Google
+      // Calendar sync below.
+      let effectiveCalConnected = calConnected;
+      if (effectiveCalConnected === null) {
+        try {
+          const statusRes = await fetch(`${API_BASE}/api/calendar/status`, { headers: await authHeaders() });
+          const statusData = statusRes.ok ? await statusRes.json() : null;
+          effectiveCalConnected = !!statusData?.connected;
+          setCalConnected(effectiveCalConnected);
+        } catch {
+          effectiveCalConnected = false;
+        }
+      }
+
       // ── Always do a fresh availability check right before saving ─────────
       // This prevents saving at a conflicting slot even when the user clicks
       // "Agendar" before the debounced UI check completes.
@@ -232,7 +252,7 @@ export function CalendarEventModal({ open, onClose, prefill, onCreated }: Calend
       let effectiveEnd   = endTime;
       let wasShifted     = false;
 
-      if (calConnected) {
+      if (effectiveCalConnected) {
         try {
           const ar = await fetch(
             `${API_BASE}/api/calendar/availability` +
@@ -295,7 +315,7 @@ export function CalendarEventModal({ open, onClose, prefill, onCreated }: Calend
 
       // 2. Sync to Google Calendar (if connected)
       let calendarSynced = false;
-      if (calConnected && task?.id) {
+      if (effectiveCalConnected && task?.id) {
         const syncRes = await fetch(`${API_BASE}/api/calendar/tasks/${task.id}/sync`, {
           method: "POST",
           headers: await authHeaders(),
